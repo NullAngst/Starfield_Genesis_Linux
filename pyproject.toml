@@ -1,0 +1,11 @@
+# Settings for the checks only. The app is run from this folder or from the AppImage, never
+# installed with pip.
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
