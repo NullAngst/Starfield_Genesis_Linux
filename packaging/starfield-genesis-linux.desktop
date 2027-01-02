@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Starfield Genesis Linux
+Comment=Set up the Star Wars Genesis modlist for Starfield
+Exec=starfield-genesis-linux
+Icon=starfield-genesis-linux
+Categories=Game;Utility;
+Terminal=false

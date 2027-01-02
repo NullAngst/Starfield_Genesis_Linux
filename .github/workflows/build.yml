@@ -1,0 +1,112 @@
+# Pushes to main and pull requests only run the checks and keep a test build.
+#
+# Releases: create the release and its tag on the Releases page first. Then go to Actions, pick
+# build, click Run workflow and pick that tag. It builds from the tag and attaches the AppImage
+# to the release. Nothing builds on a tag push.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck btrfs-progs xfsprogs libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0
+          python -m pip install -r requirements.txt pytest ruff
+
+      - name: Shellcheck every script
+        run: find . -name '*.sh' -exec shellcheck {} +
+
+      - name: Ruff
+        run: ruff check .
+
+      - name: Tests (no Steam, no game and no screen needed)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+
+      - name: Make and remove real swap files on ext4, XFS and btrfs
+        run: sudo bash tests/swap_helper_test.sh
+
+  # On the oldest Ubuntu GitHub offers, since the AppImage only runs on systems with a glibc at
+  # least this new. See maintenance.md for when this image goes away.
+  appimage:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+
+      - name: Libraries Qt needs on X11, so they go in the AppImage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libegl1 libgl1 libfontconfig1 libdbus-1-3
+
+      - name: Build the AppImage and open every page in it once
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=$GITHUB_REF_NAME; else version=dev-${GITHUB_SHA::7}; fi
+          bash tools/build_appimage.sh "$version" dist
+
+      # On the run's page under Artifacts, for testing before a release
+      - name: Keep it
+        uses: actions/upload-artifact@v7
+        with:
+          name: appimage_${{ github.sha }}
+          path: dist/Starfield_Genesis_Linux-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [check, appimage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write     # to attach the file
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Refuse branches and missing releases
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            printf 'Run this on a tag and not on the branch %s. Pick the tag under "Use workflow from".\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || {
+            printf 'There is no release for the tag %s. Create it on the Releases page first.\n' "$GITHUB_REF_NAME" >&2
+            exit 1
+          }
+
+      - uses: actions/checkout@v7
+
+      - name: Release notes from CHANGELOG.md
+        run: bash tools/release_notes.sh "$GITHUB_REF_NAME" >"$RUNNER_TEMP/notes.md"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: appimage_${{ github.sha }}
+          path: dist
+
+      - name: Attach it, with its SHA-256 sum
+        run: |
+          (cd dist && sha256sum Starfield_Genesis_Linux-x86_64.AppImage >SHA256SUMS)
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --repo "$GITHUB_REPOSITORY"
